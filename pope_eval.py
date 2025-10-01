@@ -64,11 +64,11 @@ def parse_args():
         "in xxx=yyy format will be merged into config file (deprecate), "
         "change to --cfg-options instead.",
     )
-    parser.add_argument("--data_path", type=str, default="COCO_2014/val2014/", help="data path")
+    parser.add_argument("--data_path", type=str, default="/leonardo_scratch/fast/EUHPC_D26_093/dataset/val2014", help="data path")
     parser.add_argument("--batch_size", type=int, default=1, help="batch size")
     parser.add_argument("--num_workers", type=int, default=2, help="num workers")
 
-    parser.add_argument("--beam", type=int)
+    parser.add_argument("--beam", type=int, default=5)
     parser.add_argument("--sample", action='store_true')
     parser.add_argument("--scale_factor", type=float, default=50)
     parser.add_argument("--threshold", type=int, default=15)

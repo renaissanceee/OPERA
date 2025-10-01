@@ -87,7 +87,8 @@ class MiniGPT4(Blip2Base):
             for layer in self.Qformer.bert.encoder.layer:
                 layer.output = None
                 layer.intermediate = None
-            self.load_from_pretrained(url_or_filename=q_former_model)
+            # self.load_from_pretrained(url_or_filename=q_former_model)
+            self.load_from_pretrained(url_or_filename="/leonardo_scratch/fast/EUHPC_D26_093/ckpt_backup/MiniGPT4/ckpt/q_former/blip2_pretrained_flant5xxl.pth")
 
             if freeze_qformer:
                 for name, param in self.Qformer.named_parameters():

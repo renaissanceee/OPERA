@@ -11,7 +11,7 @@ model:
   # prompt_path: "prompts/alignment.txt"
   prompt_template: 'USER: {} ASSISTANT: '
   system_message: "A chat between a curious user and an artificial intelligence assistant. The assistant gives helpful, detailed, and polite answers to the user's questions." 
-  merged_ckpt: "/mnt/petrelfs/share_data/huangqidong/lvlm/llava-v1.5-7b/"
+  merged_ckpt: "/leonardo_work/EUHPC_D26_093/jli/hallu-bench/src/models/LLaVa/ckpt/llava-v1.5-7b"
 
   
 datasets:
@@ -19,7 +19,7 @@ datasets:
     vis_processor:
       train:
         name: "clip_image_eval"
-        proc_type: "openai/clip-vit-large-patch14-336"
+        proc_type: "/leonardo_work/EUHPC_D26_093/jli/hallu-bench/src/models/common_ckpt/clip-vit-large-patch14-336/"
     text_processor:
       train:
         name: "blip_caption"

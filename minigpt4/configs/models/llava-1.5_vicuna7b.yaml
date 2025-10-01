@@ -29,10 +29,10 @@ preprocess:
     vis_processor:
         train:
           name: "clip_image_train_336"
-          proc_type: "openai/clip-vit-large-patch14-336"
+          proc_type: "/leonardo_work/EUHPC_D26_093/jli/hallu-bench/src/models/common_ckpt/clip-vit-large-patch14-336/"
         eval:
           name: "clip_image_eval_336"
-          proc_type: "openai/clip-vit-large-patch14-336"
+          proc_type: "/leonardo_work/EUHPC_D26_093/jli/hallu-bench/src/models/common_ckpt/clip-vit-large-patch14-336/"
     text_processor:
         train:
           name: "blip_caption"

@@ -15,7 +15,7 @@ model:
   # generation configs
   prompt: ""
 
-  llama_model: "/mnt/petrelfs/share_data/wangbin/mllm/minigpt4/vicuna-7b-v0"
+  llama_model: "/leonardo_work/EUHPC_D26_093/jli/hallu-bench/src/models/MiniGPT4/ckpt/vicuna-7b/"
 
 preprocess:
     vis_processor:
