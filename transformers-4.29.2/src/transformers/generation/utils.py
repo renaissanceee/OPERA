@@ -1407,7 +1407,7 @@ class GenerationMixin:
             and not is_constraint_gen_mode
             and not is_contrastive_search_gen_mode
         )
-        is_beam_gen_mode = (
+        is_beam_gen_mode = ( #  this is used!
             (generation_config.num_beams > 1)
             and (generation_config.num_beam_groups == 1)
             and generation_config.do_sample is False
@@ -3116,7 +3116,7 @@ class GenerationMixin:
     def opera_beam_search(
         self,
         input_ids: torch.LongTensor,
-        beam_scorer: BeamScorer,
+        beam_scorer: BeamScorer, # BeamSearchScorer
         logits_processor: Optional[LogitsProcessorList] = None,
         stopping_criteria: Optional[StoppingCriteriaList] = None,
         max_length: Optional[int] = None,
@@ -3127,6 +3127,7 @@ class GenerationMixin:
         output_scores: Optional[bool] = None,
         return_dict_in_generate: Optional[bool] = None,
         synced_gpus: bool = False,
+        ## --- opera --- ##
         key_position: Optional[dict] = None,
         scale_factor: Optional[float] = 50.0,
         threshold: Optional[int] = 15,
@@ -3299,11 +3300,12 @@ class GenerationMixin:
         # initialise score of first beam with 0 and the rest with -1e9. This makes sure that only tokens
         # of the first beam are considered to avoid sampling the exact same tokens across all beams.
         beam_scores = torch.zeros((batch_size, num_beams), dtype=torch.float, device=input_ids.device)
-        beam_scores[:, 1:] = -1e9
+        beam_scores[:, 1:] = -1e9 # [0, -1e9*4]
         beam_scores = beam_scores.view((batch_size * num_beams,))
 
         this_peer_finished = False  # used by synced_gpus only
 
+        ## --- opera --- ##
         # initialise the history variables
         history_states = []
         history_rollback_locs = None
@@ -3326,6 +3328,7 @@ class GenerationMixin:
                 if this_peer_finished_flag.item() == 0.0:
                     break
 
+            ## --- opera --- ##
             # Define current states
             current_state = {}
             current_state["input_ids"] = input_ids.clone()
@@ -3342,42 +3345,43 @@ class GenerationMixin:
                 return_dict=True,
                 output_attentions=output_attentions,
                 output_hidden_states=output_hidden_states,
-            )
+            ) # -> .attentions, .logits
 
+            ## --- opera --- ##
             # Load the previous self-attention weights
-            if not "past_key_values" in model_kwargs.keys():
-                attn_previous = outputs.attentions[-1].clone() # [batch_size * num_beams, num_head, q, kv]
-            else:
+            if not "past_key_values" in model_kwargs.keys(): # if first-time, then get last-layer attn [-1]
+                attn_previous = outputs.attentions[-1].clone() # [batch_size * num_beams, num_head, q, kv], num_head is .max() later
+            else: # if has, then cat new-dim to qkv
                 assert beam_idx is not None and attn_previous is not None
+                # leave an empty position for new kv: [batch_size * num_beams, 1, q, kv]->[batch_size * num_beams, 1, q, kv+1]
+                # [5, 1, q, kv]->[5, 1, q, kv+1]
                 attn_previous = torch.cat([attn_previous, torch.zeros_like(attn_previous).sum(-1, keepdim=True)], -1)
-                attn_previous = torch.cat(
-                    [attn_previous[beam_idx], outputs.attentions[-1].clone().max(1, keepdim=True).values.data], -2) # [batch_size * num_beams, num_head, q, kv]
-            
+                # arrange by beam_idx, cat previous and new_attn at q-dim ->[batch_size * num_beams, num_head, q+1, kv+1]
+                #              ->[5, 1, q+1, kv+1]
+                attn_previous = torch.cat([attn_previous[beam_idx], outputs.attentions[-1].clone().max(1, keepdim=True).values.data], -2)
             attn_previous = attn_previous.max(1, keepdim=True).values.data # [batch_size * num_beams, 1, q, kv]
             current_state["attn_previous"] = attn_previous.data.cpu()
-
 
             if synced_gpus and this_peer_finished:
                 cur_len = cur_len + 1
                 continue  # don't waste resources running the code we don't need
+            next_token_logits = outputs.logits[:, -1, :] # [5, 625+l, 32000]->[5, 32000], take the last one, vocab_size=32000
 
-            next_token_logits = outputs.logits[:, -1, :]
-
+            ## --- opera --- ##
             # Select candidates
             if num_attn_candidates < 1:
                 raise ValueError(
                     f"Num of candidates must be larger than 0, but it is currently {num_attn_candidates}."
                 )
-            candidate_token_scores, candidate_tokens = torch.topk(
+            candidate_token_scores, candidate_tokens = torch.topk( # Top5 at dim=-1
                 next_token_logits, num_attn_candidates, dim=-1, largest=True, sorted=True
             ) # [batch_size * num_beams, num_attn_candidates]
             current_state["candidate_tokens"] = candidate_tokens.clone()
-
             current_state["beam_scores"] = beam_scores.clone()
             current_state["beam_next_tokens"] = beam_next_tokens.clone() if beam_next_tokens is not None else None
             current_state["beam_idx"] = beam_idx.clone() if beam_idx is not None else None
 
-            # Walk through all candidates to get their self-attention weights
+            # Walk through all candidates to get their self-attention weights, compare ff results
             attn_last = []
             for candidate_id in range(num_attn_candidates):
                 # update temporary generated ids, model inputs, and length for next step
@@ -3398,11 +3402,9 @@ class GenerationMixin:
                     output_attentions=output_attentions,
                     output_hidden_states=output_hidden_states,
                 )
-                
-                # attn_square = torch.cat([attn_previous, torch.zeros_like(attn_previous).sum(-1, keepdim=True)], -1)
-                # attn_square = torch.cat([attn_square, outputs_tmp.attentions[-1].clone()], -2) # [batch_size * num_beams, num_head, q+1, kv+1]
-                # attn_last.append(attn_square.max(1, keepdim=True).values.data) # [batch_size * num_beams, 1, q+1, kv+1]
+
                 attn_output = outputs_tmp.attentions[-1].clone()
+                # max-pooling of multi-heads
                 attn_output = attn_output.max(1, keepdim=True).values.data # [batch_size * num_beams, 1, 1, kv+1]
                 attn_square = torch.cat([attn_previous, torch.zeros_like(attn_previous).sum(-1, keepdim=True)], -1) # [batch_size * num_beams, 1, q, kv+1]
                 attn_square = torch.cat([attn_square, attn_output], -2) # [batch_size * num_beams, 1, q+1, kv+1]
@@ -3414,37 +3416,43 @@ class GenerationMixin:
             attn_last = torch.cat(attn_last, 1) # [batch_size * num_beams, num_attn_candidates, q+1, kv+1]
             attn_last = attn_last / attn_last.sum(-1, keepdim=True)
 
-            # Catch the self-attention weights with the size of local window
-            # [batch_size * num_beams, num_attn_candidates, window_size, window_size]
-            attn_pos = key_position
-            attn_local = attn_last[:, :, attn_pos["response_start"]:, attn_pos["response_start"]:]
-
+            # Catch the self-attention weights with the size of local window --> truncate only "response"
+            # [batch_size * num_beams, num_attn_candidates, window_size, window_size=625+l]
+            attn_pos = key_position # {'image_start': 34, 'image_end': 609, 'response_start': 625}
+            # [0 … 33]           → Instruction
+            # [34 … 609]         → Patch_tokens
+            # [610 … 624]        → Question
+            # [625 …]            → Response...
+            attn_local = attn_last[:, :, attn_pos["response_start"]:, attn_pos["response_start"]:] # truncate
+            # [batch*beams,candidates,1,1], [...,2,2], ... → |\: lower triangular matrix
             # Scale up the self-attention weights and calculate the scores
             attn_local = scale_factor * attn_local
-            attn_local_scores = torch.zeros((
-                attn_local.shape[0], attn_local.shape[1], attn_local.shape[-1]), dtype=torch.float16).to(candidate_token_scores.device)
-            for j in range(attn_local.shape[-1]):
-                local_score = 1e-7 * attn_local[..., j:, j].prod(-1).data
-                attn_local_scores[..., j] = local_score.to(torch.float32) # [batch_size * num_beams, num_attn_candidates, window_size]
-
-            # We use the attention scores to penalize the first 10 tokens
             cur_response_lens = attn_local.shape[-1]
-            attn_i = attn_last[:, :, -1, attn_pos["image_start"]:attn_pos["image_end"]+1].sum(-1)
+            # (token<=10): We use the img_attn_scores to penalize the first 10 tokens
+            attn_i = attn_last[:, :, -1, attn_pos["image_start"]:attn_pos["image_end"]+1].sum(-1) # sum_of_img_attn
             attn_scores = attn_i # [batch_size * num_beams, num_attn_candidates]
 
-            # We use the rollback scores to penalize the subsequent tokens
-            rollback_scores, rollback_locs = attn_local_scores.max(-1) # [batch_size * num_beams, num_attn_candidates]
-            rollback_loc = rollback_locs.mode().values.data # [batch_size * num_beams]
-            rollback_loc = rollback_loc.mode().values.data # [1]
+            # columnar multiply
+            attn_local_scores = torch.zeros((attn_local.shape[0], attn_local.shape[1], attn_local.shape[-1]), dtype=torch.float16)
+            attn_local_scores = attn_local_scores.to(candidate_token_scores.device)# [5,5,num_response_column↑]
+            for j in range(cur_response_lens):
+                local_score = 1e-7 * attn_local[..., j:, j].prod(-1).data # columnar multiply → "dependence-chain"
+                attn_local_scores[..., j] = local_score.to(torch.float32) # [batch_size * num_beams, num_attn_candidates, window_size]
 
-            penalty_scores = - attn_scores if cur_response_lens <= 10 else rollback_scores # [batch_size * num_beams, num_attn_candidates]
+            # (token>10):We use the rollback_scores to penalize the subsequent tokens
+            rollback_scores, rollback_locs = attn_local_scores.max(-1) # [batch_size * num_beams, num_attn_candidates]=[5,5]
+            rollback_loc_in_candidates = rollback_locs.mode().values.data # [batch_size * num_beams] → mode: all candidates (within-a-path) behave over-conf at this loc
+            rollback_loc = rollback_loc_in_candidates.mode().values.data # [1] → mode: all paths
+            penalty_scores = - attn_scores if cur_response_lens <= 10 else rollback_scores # [batch_size * num_beams, num_attn_candidates]=[5, 5]
 
             # incorporate with the history locations of the maximum of penalty scores
             if history_rollback_locs is None:
-                history_rollback_locs = [rollback_locs.mode().values.data[:, None]]
+                history_rollback_locs = [rollback_loc_in_candidates[:, None]]
             else:
-                history_rollback_locs.append(rollback_locs.mode().values.data[:, None])
-            rollback_loc_gathers = torch.cat(history_rollback_locs, -1)# [batch_size * num_beams, window_size]
+                history_rollback_locs.append(rollback_loc_in_candidates[:, None]) # loc within each beam
+            rollback_loc_gathers = torch.cat(history_rollback_locs, -1)# [batch_size * num_beams, window_size↑]
+            # rollback_loc_gathers: the loc of 5 beams, at each step  → 5 beams and L generated tokens
+
 
             candidate_token_scores -= penalty_weights * penalty_scores
             current_state["candidate_token_scores"] = candidate_token_scores.clone()
@@ -3456,13 +3464,16 @@ class GenerationMixin:
 
             # check if we need rollback
             try:
+                # rollback_loc ="mode" of current rollback_locs → 5 beams and 5 candidates
+                # rollback_loc_gather ="loc" in each beam, in for-loop → the loc of all steps in a beam
                 if all((rollback_loc_gather == rollback_loc).long().sum() > int(threshold) for _, rollback_loc_gather in enumerate(rollback_loc_gathers)):
+                # in all beams, curr_over_conf occurrs more than 15 times
                     if rollback_loc < 10: # or rollback_loc + 1 < rollback_pos:
                         assert False
-                    # locate the rollback position
+                    # locate the rollback position: next to the over-conf position
                     rollback_pos = rollback_loc + 1
                     if max_rollback_time[rollback_pos] >= num_attn_candidates:
-                        # print(f"Already reach the maximum rollback times at position {rollback_pos}, so shift the rollback position to {rollback_pos-1}")
+                        print(f"Already reach the maximum rollback times at position {rollback_pos}, so shift the rollback position to {rollback_pos-1}")
                         rollback_pos = rollback_pos - 1
                         if max_rollback_time[rollback_pos] >= num_attn_candidates:
                             assert False
@@ -3472,8 +3483,7 @@ class GenerationMixin:
                         max_rollback_time[rollback_pos] += 1
                     if cur_response_lens - rollback_pos > history_length + 1:
                         rollback_pos = max(1, cur_response_lens - history_length - 1)
-                    # print(f"rollback from pos {cur_response_lens-1} to pos {rollback_pos} for the time {int(max_rollback_time[rollback_pos])}")
-
+                    print(f"rollback from pos {cur_response_lens-1} to pos {rollback_pos} for the time {int(max_rollback_time[rollback_pos])}")
                     # discard the rollbacked states in history
                     for j in range(cur_response_lens-rollback_pos-2):
                         history_states.pop(-1)
@@ -3494,7 +3504,7 @@ class GenerationMixin:
                     beam_next_tokens = history_states[-1]["beam_next_tokens"]
                     beam_idx = history_states[-1]["beam_idx"]
 
-                    # first inference to get model kwargs
+                    # [first inference] to get model kwargs: hidden states / past_key_values / encoder_outputs...
                     if "images" in model_kwargs_ori.keys():
                         model_kwargs = model_kwargs_ori.copy()
                         model_kwargs["attention_mask"] = torch.cat([
@@ -3522,7 +3532,7 @@ class GenerationMixin:
                         outputs_tmp, model_kwargs, is_encoder_decoder=self.config.is_encoder_decoder
                     )
 
-                    # another inference to get outputs and logits
+                    # [second inference] to get outputs and logits
                     model_inputs_tmp = self.prepare_inputs_for_generation(input_ids, **model_kwargs)
 
                     outputs = self(
@@ -3557,6 +3567,8 @@ class GenerationMixin:
                 next_token_logits = next_token_logits.scatter_(-1, candidate_tokens, candidate_token_scores)
 
             del attn_last, attn_local, attn_local_scores
+            #####################################################################
+
             # hack: adjust tokens for Marian. For Marian we have to make sure that the `pad_token_id`
             # cannot be generated both before and after the `nn.functional.log_softmax` operation.
             next_token_logits = self.adjust_logits_during_generation(next_token_logits, cur_len=cur_len)

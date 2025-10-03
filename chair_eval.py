@@ -68,7 +68,7 @@ def setup_seeds(config):
 
 parser = argparse.ArgumentParser(description="POPE-Adv evaluation on LVLMs.")
 parser.add_argument("--model", type=str, help="model")
-parser.add_argument("--gpu-id", type=int, help="specify the gpu to load the model.")
+parser.add_argument("--gpu-id", type=int, default=0, help="specify the gpu to load the model.")
 parser.add_argument(
     "--options",
     nargs="+",
@@ -80,7 +80,7 @@ parser.add_argument("--data_path", type=str, default="COCO_2014/val2014/", help=
 parser.add_argument("--batch_size", type=int, default=1, help="batch size")
 parser.add_argument("--num_workers", type=int, default=2, help="num workers")
 
-parser.add_argument("--beam", type=int)
+parser.add_argument("--beam", type=int, default=5)
 parser.add_argument("--sample", action='store_true')
 parser.add_argument("--scale_factor", type=float, default=50)
 parser.add_argument("--threshold", type=int, default=15)
